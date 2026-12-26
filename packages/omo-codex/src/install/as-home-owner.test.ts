@@ -44,8 +44,12 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("asHom
   test("#given the superuser #when work runs on a person's home #then it has the owner's rights, which are given back in reverse", async () => {
     const { codexHome, steps, taken } = await superuser()
 
-    expect(asHomeOwner(codexHome, () => (steps.push("work"), "done"))).toBe("done")
+    const result = asHomeOwner(codexHome, () => {
+      steps.push("work")
+      return "done"
+    })
 
+    expect(result).toBe("done")
     expect(steps).toEqual([...taken, "work", ...GIVEN_BACK])
   })
 
