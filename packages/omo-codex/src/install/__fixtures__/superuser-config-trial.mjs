@@ -7,26 +7,31 @@ import { join } from "node:path"
 const PERSON = 54_321
 const BEFORE = 'model = "gpt-5"\n'
 const hook = process.argv[2] === "hook"
-const { writeConfig, ensureOwnerOnly, readConfig } = hook
-  ? await import("../../../plugin/scripts/migrate-codex-config/write-config.mjs")
-  : {}
-const { readCodexConfig, writeCodexConfig, writeProjectCodexConfig } = hook
-  ? {}
-  : await import("../codex-config-atomic-write.ts")
+const change = await (hook ? hookChange() : installerChange())
 
 const root = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), "omo-superuser-"))
 fs.chmodSync(root, 0o755)
 const results = {}
 let number = 0
 
-function change(configPath, ofProject) {
-  const text = hook ? readConfig(configPath) : (readCodexConfig(configPath, { create: true }) ?? "")
-  const next = `${text}changed = true\n`
-  if (hook) {
-    writeConfig(configPath, next)
+async function hookChange() {
+  const { ensureOwnerOnly, readConfig, writeConfig } =
+    await import("../../../plugin/scripts/migrate-codex-config/write-config.mjs")
+  return (configPath, ofProject) => {
+    writeConfig(configPath, `${readConfig(configPath)}changed = true\n`)
     if (!ofProject) ensureOwnerOnly(configPath)
-  } else if (ofProject) writeProjectCodexConfig(configPath, next, { path: `${configPath}.before`, content: text })
-  else writeCodexConfig(configPath, next)
+  }
+}
+
+// Node cannot load the installer's TypeScript, so each runtime loads its own copy only.
+async function installerChange() {
+  const { readCodexConfig, writeCodexConfig, writeProjectCodexConfig } = await import("../codex-config-atomic-write.ts")
+  return (configPath, ofProject) => {
+    const content = readCodexConfig(configPath, { create: true }) ?? ""
+    const next = `${content}changed = true\n`
+    if (ofProject) writeProjectCodexConfig(configPath, next, { path: `${configPath}.before`, content })
+    else writeCodexConfig(configPath, next)
+  }
 }
 
 const own = (path) => fs.lchownSync(path, PERSON, PERSON)
