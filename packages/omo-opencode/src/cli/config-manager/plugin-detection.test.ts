@@ -257,11 +257,7 @@ describe("addPluginToOpenCodeConfig - single package writes", () => {
   it("adds a plugin after a commented JSONC plugin example", async () => {
     // given
     testConfigPath = join(testConfigDir, "opencode.jsonc")
-    writeFileSync(
-      testConfigPath,
-      '{\n  // "plugin": ["oh-my-opencode"]\n  "provider": {}\n}\n',
-      "utf-8",
-    )
+    writeFileSync(testConfigPath, '{\n  // "plugin": ["oh-my-opencode"]\n  "provider": {}\n}\n', "utf-8")
 
     // when
     const result = await addPluginToOpenCodeConfig("3.11.0")
