@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// omo-codex-install:5ef8eb5487572b03a1d1e352ac854bae994a92995ef4d044b94e3c99db6bb8b6:a7697a8d98ffbe2425f47147aa49c03d62646ede8b288ea76c18c9676e7e7ae8
+// omo-codex-install:2fa9fef571e584e3f3e72523b4830459390c5bad5ddccc296377ce8746b5846c:787560092389734de899cd90ce4510eefc3aa37ae97f5f165b7d301f02bf735b
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -22785,7 +22785,7 @@ var init_telemetry2 = __esm(() => {
 });
 
 // packages/omo-codex/src/install/install-local-cli.ts
-import { readFile as readFile27 } from "node:fs/promises";
+import { readFile as readFile26 } from "node:fs/promises";
 import { dirname as dirname15, join as join48, resolve as resolve15 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
@@ -25101,13 +25101,15 @@ function asHomeOwner(codexHome, work) {
   try {
     identity.become(uid, gid);
     result = work();
+    if (goesOn(result)) {
+      identity.restore();
+      stop("work on a person's Codex home has to be synchronous");
+    }
   } catch (error) {
     throw isRefusal(error) ? new Error(refusal(codexHome, uid), { cause: error }) : error;
   } finally {
     identity.restore();
   }
-  if (result instanceof Promise)
-    throw new TypeError("asHomeOwner: the work must be synchronous");
   return result;
 }
 function nearestFolder(path) {
@@ -25136,11 +25138,17 @@ function superuserIdentity(codexHome) {
         if (geteuid() === 0 && getegid() === gid)
           return;
       } catch {}
-      process.stderr.write(`omo: the superuser's rights could not be restored; stopping here
-`);
-      process.exit(1);
+      stop("the superuser's rights could not be restored");
     }
   };
+}
+function goesOn(result) {
+  return typeof result?.then === "function";
+}
+function stop(reason) {
+  process.stderr.write(`omo: ${reason}; stopping here
+`);
+  process.exit(1);
 }
 function isRefusal(error) {
   return error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM");
@@ -25164,6 +25172,7 @@ import {
   readlinkSync,
   realpathSync as realpathSync2,
   renameSync,
+  statSync as statSync2,
   unlinkSync,
   writeFileSync
 } from "node:fs";
@@ -25195,6 +25204,13 @@ function writeCodexConfig(configPath, content, backup) {
         continue;
       ensureOwnerOnly(join16(directory, name));
     }
+  });
+}
+function writeProjectCodexConfig(configPath, content, backup) {
+  asHomeOwner(dirname6(configPath), () => {
+    const mode = statSync2(configPath).mode & 511;
+    writeFileAtomicSync(backup.path, backup.content, mode);
+    writeFileAtomicSync(configPath, content, mode);
   });
 }
 function ensureOwnerOnly(path) {
@@ -27379,7 +27395,7 @@ function normalizeHookStatusVersion(version) {
 }
 
 // packages/omo-codex/src/install/codex-project-local-cleanup.ts
-import { copyFile as copyFile2, lstat as lstat11, readFile as readFile19, writeFile as writeFile10 } from "node:fs/promises";
+import { lstat as lstat11 } from "node:fs/promises";
 import { dirname as dirname10, join as join31, resolve as resolve11 } from "node:path";
 var LEGACY_AGENT_CONFLICT_KEYS = ["max_threads"];
 var PROJECT_LOCAL_ARTIFACT_PATHS = [".codex/hooks.json", ".codex/agents", ".codex/prompts", ".codex/skills"];
@@ -27394,7 +27410,9 @@ async function repairNearestProjectLocalCodexArtifacts(input) {
   const artifacts = await collectProjectLocalArtifacts(project.artifactRoots);
   const configs = [];
   for (const configPath of project.configPaths) {
-    const original = await readFile19(configPath, "utf8");
+    const original = readCodexConfig(configPath);
+    if (original === undefined)
+      continue;
     const repair = repairProjectLocalCodexConfigText(original);
     if (!repair.changed) {
       configs.push({
@@ -27406,9 +27424,8 @@ async function repairNearestProjectLocalCodexArtifacts(input) {
       continue;
     }
     const backupPath = `${configPath}.backup-${formatBackupTimestamp(input.now?.() ?? new Date)}`;
-    await copyFile2(configPath, backupPath);
-    await writeFile10(configPath, `${repair.config.trimEnd()}
-`);
+    writeProjectCodexConfig(configPath, `${repair.config.trimEnd()}
+`, { path: backupPath, content: original });
     configs.push({
       projectRoot: project.projectRoot,
       configPath,
@@ -27604,13 +27621,13 @@ function formatUnknownError(error) {
 
 // packages/omo-codex/src/install/lsp-daemon-reaper.ts
 import { createHash as createHash5 } from "node:crypto";
-import { lstat as lstat12, readFile as readFile21, readdir as readdir11, rm as rm13 } from "node:fs/promises";
+import { lstat as lstat12, readFile as readFile20, readdir as readdir11, rm as rm13 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as join32, posix as posix2 } from "node:path";
 
 // packages/omo-codex/src/install/lsp-daemon-reaper-attestation.ts
 import { execFile } from "node:child_process";
-import { readFile as readFile20, readdir as readdir10, readlink as readlink4 } from "node:fs/promises";
+import { readFile as readFile19, readdir as readdir10, readlink as readlink4 } from "node:fs/promises";
 import { connect } from "node:net";
 import { basename as basename5 } from "node:path";
 var PROBE_TIMEOUT_MS = 500;
@@ -27652,7 +27669,7 @@ async function attestLegacyDaemonOwnership(input, deps = {}) {
   return false;
 }
 async function attestLinuxOwnership(input, deps) {
-  const readFileImpl = deps.readFile ?? readFile20;
+  const readFileImpl = deps.readFile ?? readFile19;
   const readDirImpl = deps.readDir ?? readdir10;
   const readLinkImpl = deps.readLink ?? readlink4;
   const procNetUnix = await readText(readFileImpl, "/proc/net/unix");
@@ -27877,7 +27894,7 @@ async function readRegularTrimmedFile(path) {
     return null;
   if (!stats.isFile())
     return "non_regular";
-  const content = (await readFile21(path, "utf8")).trim();
+  const content = (await readFile20(path, "utf8")).trim();
   return content.length > 0 ? content : null;
 }
 function shortDigest(value) {
@@ -27938,16 +27955,16 @@ function resolveCodexInstallerBinDir(input) {
 }
 
 // packages/omo-codex/src/install/codex-installed-bin-dir.ts
-import { readFile as readFile22, readdir as readdir12, writeFile as writeFile11 } from "node:fs/promises";
+import { readFile as readFile21, readdir as readdir12, writeFile as writeFile10 } from "node:fs/promises";
 import { join as join34 } from "node:path";
 var INSTALLED_BIN_DIR_MANIFEST = ".installed-bin-dir.json";
 async function writeInstalledCodexBinDir(input) {
-  await writeFile11(join34(input.pluginRoot, INSTALLED_BIN_DIR_MANIFEST), `${JSON.stringify({ binDir: input.binDir }, null, 2)}
+  await writeFile10(join34(input.pluginRoot, INSTALLED_BIN_DIR_MANIFEST), `${JSON.stringify({ binDir: input.binDir }, null, 2)}
 `);
 }
 
 // packages/omo-codex/src/install/codex-git-bash-hooks.ts
-import { readFile as readFile23, writeFile as writeFile12 } from "node:fs/promises";
+import { readFile as readFile22, writeFile as writeFile11 } from "node:fs/promises";
 import { join as join35 } from "node:path";
 var WINDOWS_ONLY_GIT_BASH_HOOKS = new Set([
   "./hooks/pre-tool-use-recommending-git-bash-mcp.json",
@@ -27957,26 +27974,26 @@ async function removeGitBashHooksOffWindows(input) {
   if (input.platform === "win32")
     return;
   const manifestPath = join35(input.pluginRoot, ".codex-plugin", "plugin.json");
-  const parsed = JSON.parse(await readFile23(manifestPath, "utf8"));
+  const parsed = JSON.parse(await readFile22(manifestPath, "utf8"));
   if (!isPlainRecord(parsed) || !Array.isArray(parsed.hooks))
     return;
   const hooks = parsed.hooks.filter((hook) => typeof hook !== "string" || !WINDOWS_ONLY_GIT_BASH_HOOKS.has(hook));
   if (hooks.length === parsed.hooks.length)
     return;
-  await writeFile12(manifestPath, `${JSON.stringify({ ...parsed, hooks }, null, "\t")}
+  await writeFile11(manifestPath, `${JSON.stringify({ ...parsed, hooks }, null, "\t")}
 `);
 }
 
 // packages/omo-codex/src/install/codex-windows-powershell.ts
-import { realpathSync as realpathSync4, statSync as statSync2 } from "node:fs";
-import { readFile as readFile24, writeFile as writeFile13 } from "node:fs/promises";
+import { realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
+import { readFile as readFile23, writeFile as writeFile12 } from "node:fs/promises";
 import { join as join36 } from "node:path";
 var SHIPPED_WINDOWS_POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 var PLAIN_WINDOWS_ROOT = /^[A-Za-z]:(?:\\[A-Za-z0-9_.-]+)+$/;
 var diskFacts = {
   isFile: (path) => {
     try {
-      return statSync2(path).isFile();
+      return statSync3(path).isFile();
     } catch {
       return false;
     }
@@ -28009,7 +28026,7 @@ async function pinWindowsPowerShellInHooks(input) {
   const powershell = windowsPowerShellPath(input.env, input.facts);
   if (powershell.toLowerCase() === SHIPPED_WINDOWS_POWERSHELL.toLowerCase())
     return;
-  const manifest = JSON.parse(await readFile24(join36(input.pluginRoot, ".codex-plugin", "plugin.json"), "utf8"));
+  const manifest = JSON.parse(await readFile23(join36(input.pluginRoot, ".codex-plugin", "plugin.json"), "utf8"));
   if (!isPlainRecord(manifest))
     return;
   const hookPaths = typeof manifest.hooks === "string" ? [manifest.hooks] : Array.isArray(manifest.hooks) ? manifest.hooks : [];
@@ -28017,9 +28034,9 @@ async function pinWindowsPowerShellInHooks(input) {
     if (typeof hookPath !== "string")
       continue;
     const path = join36(input.pluginRoot, hookPath);
-    const hooks = JSON.parse(await readFile24(path, "utf8"));
+    const hooks = JSON.parse(await readFile23(path, "utf8"));
     if (rerootLaunchers(hooks, powershell))
-      await writeFile13(path, `${JSON.stringify(hooks, null, "\t")}
+      await writeFile12(path, `${JSON.stringify(hooks, null, "\t")}
 `);
   }
 }
@@ -28234,13 +28251,13 @@ async function trackCodexInstallTelemetry(env = process.env) {
 
 // packages/omo-codex/src/install/legacy-claude-install.ts
 init_home_directory();
-import { readFile as readFile25, realpath, stat as stat7, unlink, writeFile as writeFile14 } from "node:fs/promises";
+import { readFile as readFile24, realpath, stat as stat7, unlink, writeFile as writeFile13 } from "node:fs/promises";
 import { isAbsolute as isAbsolute9, join as join43, resolve as resolve13 } from "node:path";
 var LEGACY_HOOK = /^[ \t]*(?:"[^"`$\r\n]*[\\/]node(?:\.exe)?"|(?:[^\s"'`$;&|<>()]*[\\/])?node(?:\.exe)?)[ \t]+(?:"((?:\$HOME|\$\{HOME\})?[^"`$\r\n]+)"|'([^'\r\n]+)'|((?:"?\$(?:HOME|\{HOME\})"?)?[^\s"'`$;&|<>()]+))(?:[ \t]+[\w./:=-]+)*[ \t]*$/i;
 var LEGACY_FOLDER = /(?:\.claude|CLAUDE_CONFIG_DIR)[}%]?\/+omo(?![\w.-])/i;
 async function readIfPresent2(path) {
   try {
-    return await readFile25(path, "utf8");
+    return await readFile24(path, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT")
       return;
@@ -28328,7 +28345,7 @@ async function removeLegacyClaudeHooks(claudeHome, env = process.env) {
   const { settingsPath, text } = legacy;
   const mode = (await stat7(settingsPath)).mode & 511;
   const backupPath = `${settingsPath}.backup-${new Date().toISOString().replaceAll(/[:.]/g, "-")}`;
-  await writeFile14(backupPath, text, { mode, flag: "wx" });
+  await writeFile13(backupPath, text, { mode, flag: "wx" });
   if (await readIfPresent2(settingsPath) !== text) {
     await unlink(backupPath);
     throw new Error(`${settingsPath} changed while it was being cleaned; run the command again`);
@@ -29115,14 +29132,14 @@ function readVersionManifest(path) {
   }
 }
 // packages/omo-codex/src/install/codex-git-bash-mcp-env.ts
-import { readFile as readFile26, writeFile as writeFile15 } from "node:fs/promises";
+import { readFile as readFile25, writeFile as writeFile14 } from "node:fs/promises";
 import { join as join47 } from "node:path";
 var GIT_BASH_ENV_KEY2 = "OMO_CODEX_GIT_BASH_PATH";
 async function stampGitBashMcpEnv(input) {
   const manifestPath = join47(input.pluginRoot, ".mcp.json");
   if (!await fileExistsStrict(manifestPath))
     return false;
-  const parsed = JSON.parse(await readFile26(manifestPath, "utf8"));
+  const parsed = JSON.parse(await readFile25(manifestPath, "utf8"));
   if (!isPlainRecord(parsed) || !isPlainRecord(parsed["mcpServers"]))
     return false;
   let changed = false;
@@ -29140,7 +29157,7 @@ async function stampGitBashMcpEnv(input) {
   }
   if (!changed)
     return false;
-  await writeFile15(manifestPath, `${JSON.stringify(parsed, null, "\t")}
+  await writeFile14(manifestPath, `${JSON.stringify(parsed, null, "\t")}
 `);
   return true;
 }
@@ -29166,7 +29183,7 @@ async function runLazyCodexInstallLocalCli(input) {
     return 0;
   }
   if (parsed.kind === "version") {
-    const packageJson = JSON.parse(await readFile27(join48(input.defaultRepoRoot, "package.json"), "utf8"));
+    const packageJson = JSON.parse(await readFile26(join48(input.defaultRepoRoot, "package.json"), "utf8"));
     const version = typeof packageJson.version === "string" ? packageJson.version : "unknown";
     input.log(`lazycodex-ai ${version}`);
     return 0;

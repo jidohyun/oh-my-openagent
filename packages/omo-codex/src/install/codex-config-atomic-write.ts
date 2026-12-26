@@ -12,6 +12,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs"
@@ -56,6 +57,19 @@ export function writeCodexConfig(
         continue
       ensureOwnerOnly(join(directory, name))
     }
+  })
+}
+
+/** Brings a project's own `config.toml` to `content`. It and the `backup` of its earlier text keep the project's mode. */
+export function writeProjectCodexConfig(
+  configPath: string,
+  content: string,
+  backup: { readonly path: string; readonly content: string },
+): void {
+  asHomeOwner(dirname(configPath), () => {
+    const mode = statSync(configPath).mode & 0o777
+    writeFileAtomicSync(backup.path, backup.content, mode)
+    writeFileAtomicSync(configPath, content, mode)
   })
 }
 

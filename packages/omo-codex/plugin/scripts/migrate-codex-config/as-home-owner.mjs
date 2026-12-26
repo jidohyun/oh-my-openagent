@@ -7,8 +7,9 @@ import { dirname } from "node:path"
  * under sudo. The person is the owner of the folder that holds the Codex home. The superuser's own home and every other
  * user stay as they are.
  *
- * `work` must be synchronous: other code of this process must never run with the changed rights. If the superuser's
- * rights cannot be put back, the process ends.
+ * The rights change for the whole process. `work` must therefore be synchronous, and nothing else may be reading or
+ * writing files meanwhile. When `work` turns out to go on afterwards, or the superuser's rights cannot be put back, the
+ * process ends.
  */
 export function asHomeOwner(codexHome, work) {
   if (process.getuid?.() !== 0) return work()
@@ -19,12 +20,16 @@ export function asHomeOwner(codexHome, work) {
   try {
     identity.become(uid, gid)
     result = work()
+    if (goesOn(result)) {
+      // Its rest would run as the superuser once the rights are back.
+      identity.restore()
+      stop("work on a person's Codex home has to be synchronous")
+    }
   } catch (error) {
     throw isRefusal(error) ? new Error(refusal(codexHome, uid), { cause: error }) : error
   } finally {
     identity.restore()
   }
-  if (result instanceof Promise) throw new TypeError("asHomeOwner: the work must be synchronous")
   return result
 }
 
@@ -56,10 +61,18 @@ function superuserIdentity(codexHome) {
       } catch {
         // Ends below: nothing may go on with half of the rights.
       }
-      process.stderr.write("omo: the superuser's rights could not be restored; stopping here\n")
-      process.exit(1)
+      stop("the superuser's rights could not be restored")
     },
   }
+}
+
+function goesOn(result) {
+  return typeof result?.then === "function"
+}
+
+function stop(reason) {
+  process.stderr.write(`omo: ${reason}; stopping here\n`)
+  process.exit(1)
 }
 
 function isRefusal(error) {

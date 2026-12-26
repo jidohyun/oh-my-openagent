@@ -11,6 +11,18 @@ afterEach(async () => {
   for (const step of undo.splice(0).reverse()) await step()
 })
 
+/** Ends of the process, as errors, with what was said before. */
+function processEnds() {
+  const said = spyOn(process.stderr, "write").mockImplementation(() => true)
+  const exit = spyOn(process, "exit").mockImplementation((code) => {
+    throw new Error(`exit ${code}: ${said.mock.calls.at(-1)?.[0]}`)
+  })
+  undo.push(
+    () => said.mockRestore(),
+    () => exit.mockRestore(),
+  )
+}
+
 /** A superuser made of stand-ins: every change of rights is recorded and kept. */
 async function superuser(options: { readonly failRestore?: boolean } = {}) {
   const home = await mkdtemp(join(tmpdir(), "omo-home-owner-"))
@@ -66,16 +78,9 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("asHom
 
   test("#given rights that cannot be given back #when the work ends #then the process ends", async () => {
     const { codexHome } = await superuser({ failRestore: true })
-    const said = spyOn(process.stderr, "write").mockImplementation(() => true)
-    const exit = spyOn(process, "exit").mockImplementation((code) => {
-      throw new Error(`exit ${code}`)
-    })
-    undo.push(
-      () => said.mockRestore(),
-      () => exit.mockRestore(),
-    )
+    processEnds()
 
-    expect(() => asHomeOwner(codexHome, () => "done")).toThrow("exit 1")
+    expect(() => asHomeOwner(codexHome, () => "done")).toThrow("exit 1: omo: the superuser's rights")
   })
 
   test("#given work the owner may not do #when it is refused #then the message names the folder and the way out", async () => {
@@ -87,10 +92,13 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("asHom
     expect(() => asHomeOwner(codexHome, refused)).toThrow(/sudo chown -R \d+ .*\.codex.*without sudo/)
   })
 
-  test("#given asynchronous work #when it is passed #then it is not accepted", async () => {
-    const { codexHome } = await superuser()
+  test("#given work that goes on after it returned #when it returns #then the rights are given back and the process ends", async () => {
+    const { codexHome, steps } = await superuser()
+    processEnds()
 
-    expect(() => asHomeOwner(codexHome, async () => "later")).toThrow("synchronous")
+    expect(() => asHomeOwner(codexHome, async () => "later")).toThrow("exit 1: omo: work on a person's Codex home")
+
+    expect(steps.slice(3, 6)).toEqual(GIVEN_BACK)
   })
 
   test("#given a runtime without these calls #when the superuser runs it #then it refuses instead of going on", async () => {

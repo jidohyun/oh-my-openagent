@@ -10,19 +10,23 @@ const hook = process.argv[2] === "hook"
 const { writeConfig, ensureOwnerOnly, readConfig } = hook
   ? await import("../../../plugin/scripts/migrate-codex-config/write-config.mjs")
   : {}
-const { readCodexConfig, writeCodexConfig } = hook ? {} : await import("../codex-config-atomic-write.ts")
+const { readCodexConfig, writeCodexConfig, writeProjectCodexConfig } = hook
+  ? {}
+  : await import("../codex-config-atomic-write.ts")
 
 const root = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), "omo-superuser-"))
 fs.chmodSync(root, 0o755)
 const results = {}
 let number = 0
 
-function change(configPath) {
+function change(configPath, ofProject) {
   const text = hook ? readConfig(configPath) : (readCodexConfig(configPath, { create: true }) ?? "")
   const next = `${text}changed = true\n`
-  if (!hook) return writeCodexConfig(configPath, next)
-  writeConfig(configPath, next)
-  ensureOwnerOnly(configPath)
+  if (hook) {
+    writeConfig(configPath, next)
+    if (!ofProject) ensureOwnerOnly(configPath)
+  } else if (ofProject) writeProjectCodexConfig(configPath, next, { path: `${configPath}.before`, content: text })
+  else writeCodexConfig(configPath, next)
 }
 
 const own = (path) => fs.lchownSync(path, PERSON, PERSON)
@@ -37,7 +41,7 @@ function file(path, owner, mode) {
   if (owner === PERSON) own(path)
 }
 
-function check(name, prepare) {
+function check(name, prepare, ofProject = false) {
   const home = join(root, `person${(number += 1)}`)
   const codex = join(home, ".codex")
   const secret = join(root, `superuser${number}`)
@@ -48,7 +52,7 @@ function check(name, prepare) {
   const target = prepare({ codex, config, secret }) ?? config
   let answer = "ok"
   try {
-    change(config)
+    change(config, ofProject)
   } catch (error) {
     answer = error.message
   }
@@ -104,6 +108,26 @@ try {
     file(config, 0, 0o644)
     file(join(codex, "config.toml.backup-2026-12-01T10-11-12-345Z"), 0, 0o644)
   })
+  check(
+    "a project's own config",
+    ({ codex, config }) => {
+      ownFolder(codex)
+      file(config, PERSON, 0o664)
+    },
+    true,
+  )
+  check(
+    "a project's link to the superuser's file",
+    ({ codex, config, secret }) => {
+      ownFolder(codex)
+      const target = join(secret, "file")
+      file(target, 0, 0o644)
+      fs.symlinkSync(target, config)
+      own(config)
+      return target
+    },
+    true,
+  )
   results.rights = process.geteuid() === 0 && process.getegid() === 0 ? "superuser" : "changed"
   console.log(JSON.stringify(results))
 } finally {

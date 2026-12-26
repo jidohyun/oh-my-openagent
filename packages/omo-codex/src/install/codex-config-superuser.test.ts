@@ -32,6 +32,8 @@ describe.skipIf(!sudo)("a person's Codex config changed by the superuser", () =>
         "own folder link to the superuser's folder": { config: "superuser 644", unchanged: true, answer: refused },
         "config only the superuser can read": { config: "superuser 600", unchanged: true, answer: refused },
         "what an earlier run left": { config: "person 600", backup: "person 600", answer: "ok" },
+        "a project's own config": { config: "person 664", answer: "ok" },
+        "a project's link to the superuser's file": { config: "superuser 644", unchanged: true, answer: refused },
         rights: "superuser",
       })
     },
