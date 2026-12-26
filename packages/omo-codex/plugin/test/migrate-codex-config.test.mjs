@@ -1409,26 +1409,59 @@ for (const { nlink, mode, handedOver, backup: outcome } of [
       const { uid, gid } = await stat(folder)
       const owners = new Map()
       t.mock.method(process, "getuid", () => 0)
-      for (const method of ["stat", "lstat"]) {
-        const original = fsPromises[method]
-        mockFs(t, method, async (path) => {
-          const stats = await original(path)
-          if (path === folder) return stats
-          return Object.assign(stats, { uid: 0, gid: 0, nlink, mode: (stats.mode & ~0o777) | mode })
+      const real = { stat: fsPromises.stat, open: fsPromises.open }
+      const owned = (stats) => Object.assign(stats, { uid: 0, gid: 0, nlink, mode: (stats.mode & ~0o777) | mode })
+      mockFs(t, "stat", async (path) => (path === folder ? real.stat(path) : owned(await real.stat(path))))
+      mockFs(t, "lchown", async (_path, ...owner) => {
+        owners.set("config", owner)
+      })
+      mockFs(t, "open", async (path, flags) => {
+        const file = await real.open(path, flags)
+        const stats = owned(await file.stat())
+        return Object.assign(file, {
+          stat: async () => stats,
+          chown: async (...owner) => owners.set(String(path), owner),
         })
-      }
-      mockFs(t, "lchown", async (path, ...owner) => {
-        owners.set(path.includes(".tmp-") ? "config" : path, owner)
       })
 
       await home.migrate()
 
-      const owner = handedOver ? [uid, gid] : [0, 0]
-      assert.deepEqual(owners.get("config"), owner)
-      assert.deepEqual(owners.get(backup), outcome === "not touched" ? undefined : owner)
+      assert.deepEqual(owners.get("config"), handedOver ? [uid, gid] : [0, 0])
+      assert.deepEqual(owners.get(backup), handedOver ? [uid, gid] : undefined)
     },
   )
 }
+
+test(
+  "#given a backup that becomes a link right after it was looked at #when migrating #then the link's target keeps its mode",
+  POSIX_MODES,
+  async (t) => {
+    const home = await migrateHome({ content: 'model = "gpt-5.5"\n', mode: 0o600 })
+    t.after(() => rm(home.root, { recursive: true, force: true }))
+    const backup = join(dirname(home.configPath), "config.toml.backup-2026-12-01T10-11-12-345Z")
+    const outside = join(home.root, "elsewhere.toml")
+    for (const path of [backup, outside]) {
+      await writeFile(path, NEEDS_CHANGE)
+      await chmod(path, 0o644)
+    }
+    const original = fsPromises.lstat
+    let swapped = false
+    mockFs(t, "lstat", async (path) => {
+      const stats = await original(path)
+      if (path === backup && !swapped) {
+        swapped = true
+        await rm(backup)
+        await symlink(outside, backup)
+      }
+      return stats
+    })
+
+    await home.migrate()
+
+    assert.equal(swapped, true)
+    assert.equal((await stat(outside)).mode & 0o777, 0o644)
+  },
+)
 
 test("#given a config that cannot be replaced #when migrating #then it is written in place", async (t) => {
   const home = await migrateHome({ content: 'model = "gpt-5.5"\n', mode: 0o600 })

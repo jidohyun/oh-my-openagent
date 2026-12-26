@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test"
+import type { Stats } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { chmod, lstat, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -161,7 +162,7 @@ describe.skipIf(process.platform === "win32")("config.toml file mode", () => {
     { nlink: 2, mode: 0o644, handedOver: false, backup: "not touched" },
   ])(
     "#given the superuser's own file and backup, $nlink name(s), mode $mode #when the superuser updates #then the backup is $backup",
-    async ({ nlink, mode, handedOver, backup: outcome }) => {
+    async ({ nlink, mode, handedOver }) => {
       const root = await codexHome()
       const configPath = join(root, "config.toml")
       const backup = join(root, "config.toml.backup-2026-12-01T10-11-12-345Z")
@@ -169,19 +170,28 @@ describe.skipIf(process.platform === "win32")("config.toml file mode", () => {
       await writeFile(backup, 'model = "gpt-5"\n')
       const { uid, gid } = await stat(root)
       const owners = new Map<string, unknown>()
-      const real = { stat: fsPromises.stat, lstat: fsPromises.lstat }
-      const asSuperuser = (method: "stat" | "lstat") =>
-        spyOn(fsPromises, method).mockImplementation(async (path) => {
-          const stats = await real[method](path)
-          return path === root
-            ? stats
-            : Object.assign(stats, { uid: 0, gid: 0, nlink, mode: (stats.mode & ~0o777) | mode })
-        })
-      const spies = [asSuperuser("stat"), asSuperuser("lstat"), spyOn(process, "getuid"), spyOn(fsPromises, "lchown")]
-      spies[2]?.mockReturnValue(0)
-      spies[3]?.mockImplementation(async (path, ...owner) => {
-        owners.set(String(path).includes(".tmp-") ? "config" : String(path), owner)
-      })
+      const real = { stat: fsPromises.stat, open: fsPromises.open }
+      const owned = (stats: Stats) =>
+        Object.assign(stats, { uid: 0, gid: 0, nlink, mode: (stats.mode & ~0o777) | mode })
+      const getuid = spyOn(process, "getuid")
+      getuid.mockReturnValue(0)
+      const spies = [
+        getuid,
+        spyOn(fsPromises, "stat").mockImplementation(async (path) =>
+          path === root ? real.stat(path) : owned(await real.stat(path)),
+        ),
+        spyOn(fsPromises, "lchown").mockImplementation(async (_, ...owner) => {
+          owners.set("config", owner)
+        }),
+        spyOn(fsPromises, "open").mockImplementation(async (path, flags) => {
+          const file = await real.open(path, flags)
+          const stats = owned(await file.stat())
+          return Object.assign(file, {
+            stat: async () => stats,
+            chown: async (...owner: unknown[]) => owners.set(String(path), owner),
+          })
+        }),
+      ]
 
       try {
         await update(configPath)
@@ -189,9 +199,8 @@ describe.skipIf(process.platform === "win32")("config.toml file mode", () => {
         for (const spy of spies) spy.mockRestore()
       }
 
-      const owner = handedOver ? [uid, gid] : [0, 0]
-      expect(owners.get("config")).toEqual(owner)
-      expect(owners.get(backup)).toEqual(outcome === "not touched" ? undefined : owner)
+      expect(owners.get("config")).toEqual(handedOver ? [uid, gid] : [0, 0])
+      expect(owners.get(backup)).toEqual(handedOver ? [uid, gid] : undefined)
     },
   )
 
@@ -199,17 +208,57 @@ describe.skipIf(process.platform === "win32")("config.toml file mode", () => {
     const configPath = join(await codexHome(), "config.toml")
     await update(configPath)
     await chmod(configPath, 0o644)
-    const refused = spyOn(fsPromises, "chmod").mockImplementation(async () => {
-      throw Object.assign(new Error("EPERM"), { code: "EPERM" })
-    })
+    let refused = 0
+    const open = fsPromises.open
+    const spy = spyOn(fsPromises, "open").mockImplementation(async (path, flags) =>
+      Object.assign(await open(path, flags), {
+        chmod: async () => {
+          refused += 1
+          throw Object.assign(new Error("EPERM"), { code: "EPERM" })
+        },
+      }),
+    )
 
     try {
       await update(configPath)
-      expect(refused).toHaveBeenCalledTimes(1)
+      expect(refused).toBe(1)
     } finally {
-      refused.mockRestore()
+      spy.mockRestore()
     }
   })
+
+  test.each(["open", "lstat"] as const)(
+    "#given a backup that becomes a link right around its %s #when the config is updated #then the link's target keeps its mode",
+    async (step) => {
+      const root = await codexHome()
+      const backup = join(root, "config.toml.backup-2026-12-01T10-11-12-345Z")
+      const outside = join(await codexHome(), "elsewhere.toml")
+      for (const path of [backup, outside]) {
+        await writeFile(path, 'model = "gpt-5"\n')
+        await chmod(path, 0o644)
+      }
+      const real: (...args: never[]) => Promise<unknown> = fsPromises[step]
+      let swapped = false
+      const spy = spyOn(fsPromises, step).mockImplementation((async (...args: never[]) => {
+        const result = await real(...args)
+        if (String(args[0]) === backup && !swapped) {
+          swapped = true
+          await rm(backup)
+          await symlink(outside, backup)
+        }
+        return result
+      }) as never)
+
+      try {
+        await update(join(root, "config.toml"))
+      } finally {
+        spy.mockRestore()
+      }
+
+      expect(swapped).toBe(true)
+      expect(await modeOf(outside)).toBe(0o644)
+    },
+  )
 
   test("#given backups of earlier clean-ups #when the config is updated #then only their mode changes, and nothing else beside them", async () => {
     const root = await codexHome()

@@ -1,8 +1,9 @@
-import type { Stats } from "node:fs"
+import { constants, type Stats } from "node:fs"
 import {
   chmod,
   lchown,
   lstat,
+  open,
   readdir,
   readFile,
   readlink,
@@ -16,6 +17,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 
 const RENAME_RETRY_DELAYS_MS = [10, 25, 50] as const
 const RETRIABLE_RENAME_CODES = new Set(["EPERM", "EBUSY"])
+/** Windows has neither flag. Without the second one, opening a pipe would wait for its other end. */
+const OPEN_NO_LINK = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 /** The mode of Codex's `config.toml` and its backups: only the owner reads and writes them. */
 export const CODEX_CONFIG_MODE = 0o600
 /** What follows the config's name in a clean-up's backup: `.backup-2026-12-01T10-11-12-345Z`. */
@@ -46,13 +49,22 @@ export async function writeCodexConfig(configPath: string, content: string): Pro
  * read-only disk cannot change.
  */
 async function ensureOwnerOnly(path: string): Promise<void> {
-  const stats = await lstat(path)
-  if (!stats.isFile() || (stats.uid === 0 && stats.nlink > 1)) return
+  if (!(await lstat(path)).isFile()) return
+  // Checked and changed through one open file: the name can stand for another file by the next call.
+  const file = await open(path, OPEN_NO_LINK).catch(unless("ELOOP", "EACCES", "ENOENT"))
+  if (file === undefined) return
   try {
-    if (stats.uid === 0) await keepOwnerAsRoot(path, path)
-    if ((stats.mode & 0o077) !== 0) await chmod(path, CODEX_CONFIG_MODE)
+    const stats = await file.stat()
+    if (!stats.isFile() || (stats.uid === 0 && stats.nlink > 1)) return
+    if (process.getuid?.() === 0 && isLeftover(stats)) {
+      const { uid, gid } = await stat(dirname(path))
+      await file.chown(uid, gid)
+    }
+    if ((stats.mode & 0o077) !== 0) await file.chmod(CODEX_CONFIG_MODE)
   } catch (error) {
     unless("EPERM", "EROFS")(error)
+  } finally {
+    await file.close()
   }
 }
 

@@ -1,4 +1,5 @@
-import { chmod, lchown, lstat, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
+import { constants } from "node:fs"
+import { chmod, lchown, lstat, open, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 
 /** Only the owner reads and writes the Codex home's `config.toml`. */
@@ -6,6 +7,8 @@ const CODEX_CONFIG_MODE = 0o600
 /** What follows the config's name in a clean-up's backup: `.backup-2026-12-01T10-11-12-345Z`. */
 const BACKUP_SUFFIX = /^\.backup-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z$/
 const RENAME_RETRY_DELAYS_MS = [10, 25, 50]
+/** Windows has neither flag. Without the second one, opening a pipe would wait for its other end. */
+const OPEN_NO_LINK = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 
 /** Replaces the config in one step. An existing file keeps its mode and owner, a new one is owner-only, a link stays. */
 export async function writeConfig(configPath, content) {
@@ -34,10 +37,12 @@ export async function writeConfig(configPath, content) {
  * a leftover has one name, and the folder's owner could read it.
  */
 async function giveToPerson(path, existing, folder) {
-  const leftover =
-    existing === undefined || (existing.uid === 0 && existing.nlink === 1 && (existing.mode & 0o004) !== 0)
-  const { uid, gid } = leftover ? await stat(folder) : existing
+  const { uid, gid } = existing === undefined || isLeftover(existing) ? await stat(folder) : existing
   await lchown(path, uid, gid)
+}
+
+function isLeftover(stats) {
+  return stats.uid === 0 && stats.nlink === 1 && (stats.mode & 0o004) !== 0
 }
 
 /** The file a config path stands for, also when it is a link whose target does not exist yet. */
@@ -61,13 +66,22 @@ export async function ensureOwnerOnly(configPath) {
 // Changes the mode, and the owner of what the superuser left, but leaves a link alone. A file of another user or on a
 // read-only disk keeps its mode: only its owner can change it, and that must not stop Codex from starting.
 async function closeToOthers(path) {
-  const stats = await ignoreMissing(lstat(path))
-  if (stats === undefined || !stats.isFile() || (stats.uid === 0 && stats.nlink > 1)) return
+  if (!(await ignoreMissing(lstat(path)))?.isFile()) return
+  let file
   try {
-    if (stats.uid === 0 && process.getuid?.() === 0) await giveToPerson(path, stats, dirname(path))
-    if ((stats.mode & 0o077) !== 0) await chmod(path, CODEX_CONFIG_MODE)
+    // Checked and changed through one open file: the name can stand for another file by the next call.
+    file = await open(path, OPEN_NO_LINK)
+    const stats = await file.stat()
+    if (!stats.isFile() || (stats.uid === 0 && stats.nlink > 1)) return
+    if (process.getuid?.() === 0 && isLeftover(stats)) {
+      const { uid, gid } = await stat(dirname(path))
+      await file.chown(uid, gid)
+    }
+    if ((stats.mode & 0o077) !== 0) await file.chmod(CODEX_CONFIG_MODE)
   } catch (error) {
-    if (error?.code !== "EPERM" && error?.code !== "EROFS") throw error
+    if (!["EPERM", "EROFS", "ELOOP", "EACCES", "ENOENT"].includes(error?.code)) throw error
+  } finally {
+    await file?.close()
   }
 }
 
